@@ -1,290 +1,408 @@
-extends Node2D
 
-const BLOCK = 500.0
-const ROAD = 145.0
+extends Node3D
 
-var rng = RandomNumberGenerator.new()
-var buildings = []
-var traffic = []
-var police = []
+const CITY_BLOCKS := 7
+const BLOCK_SIZE := 42.0
+const ROAD_WIDTH := 12.0
+const PLAYER_SPEED := 7.0
+const LOOK_SENSITIVITY := 0.008
 
-var player_pos = Vector2.ZERO
-var player_angle = -1.57
-var speed = 0.0
-var money = 350
-var wanted = 0
-var mission = Vector2(900, -1200)
-var mission_done = false
+var player: CharacterBody3D
+var camera_pivot: Node3D
+var camera: Camera3D
 
-var steering = 0.0
-var throttle = 0.0
-var touch_id = -1
-var camera: Camera2D
+var joystick_vector := Vector2.ZERO
+var joystick_touch := -1
+var look_touch := -1
+var last_look_pos := Vector2.ZERO
+
+var joystick_base: Panel
+var joystick_knob: Panel
 var hud: Label
+var status_label: Label
 
-func _ready():
-    rng.randomize()
-    generate_city()
+var money := 350
 
-    camera = Camera2D.new()
-    camera.position_smoothing_enabled = true
-    camera.position_smoothing_speed = 5.0
-    add_child(camera)
-    camera.make_current()
 
-    var layer = CanvasLayer.new()
-    add_child(layer)
+func _ready() -> void:
+    _build_environment()
+    _build_city()
+    _build_player()
+    _build_ui()
 
-    hud = Label.new()
-    hud.position = Vector2(20, 15)
-    hud.add_theme_font_size_override("font_size", 23)
-    hud.add_theme_color_override("font_color", Color.WHITE)
-    layer.add_child(hud)
 
-    update_hud()
+func _build_environment() -> void:
+    var world_env := WorldEnvironment.new()
+    var env := Environment.new()
 
-func generate_city():
-    for x in range(-12, 13):
-        for y in range(-12, 13):
-            var center = Vector2(x * BLOCK, y * BLOCK)
-            var size = BLOCK - ROAD
-            var inset = rng.randf_range(20, 45)
+    env.background_mode = Environment.BG_SKY
+    env.sky = Sky.new()
+    env.sky.sky_material = ProceduralSkyMaterial.new()
+    env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+    env.ambient_light_color = Color(0.62, 0.68, 0.78)
+    env.ambient_light_energy = 0.8
+    env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 
-            buildings.append({
-                "rect": Rect2(
-                    center - Vector2(size / 2, size / 2) + Vector2(inset, inset),
-                    Vector2(size - inset * 2, size - inset * 2)
-                ),
-                "color": Color.from_hsv(
-                    rng.randf_range(0.55, 0.85),
-                    0.5,
-                    rng.randf_range(0.15, 0.3)
-                )
-            })
+    world_env.environment = env
+    add_child(world_env)
 
-    for i in range(55):
-        var horizontal = rng.randf() > 0.5
-        var lane = rng.randi_range(-12, 12) * BLOCK
-        var along = rng.randf_range(-5500, 5500)
+    var sun := DirectionalLight3D.new()
+    sun.rotation_degrees = Vector3(-52, -28, 0)
+    sun.light_energy = 1.25
+    sun.shadow_enabled = true
+    add_child(sun)
 
-        var pos
-        if horizontal:
-            pos = Vector2(along, lane + 28)
-        else:
-            pos = Vector2(lane + 28, along)
-
-        traffic.append({
-            "pos": pos,
-            "horizontal": horizontal,
-            "speed": rng.randf_range(80, 140),
-            "color": [
-                Color("#ff398b"),
-                Color("#31d9ff"),
-                Color("#ffca58"),
-                Color("#a58bff")
-            ][i % 4]
-        })
-
-func _process(delta):
-    var keyboard_throttle = Input.get_action_strength("ui_up") - Input.get_action_strength("ui_down")
-    var keyboard_steering = Input.get_action_strength("ui_right") - Input.get_action_strength("ui_left")
-
-    var gas = maxf(throttle, keyboard_throttle)
-    var turn = keyboard_steering if absf(keyboard_steering) > 0.1 else steering
-
-    speed = move_toward(speed, gas * 410.0, 230.0 * delta)
-
-    if Input.is_key_pressed(KEY_SPACE):
-        speed = move_toward(speed, 0.0, 450.0 * delta)
-
-    player_angle += turn * clampf(absf(speed) / 170.0, 0.2, 1.0) * 2.1 * delta * signf(speed if speed != 0 else 1)
-
-    var next_pos = player_pos + Vector2.RIGHT.rotated(player_angle) * speed * delta
-
-    if not hits_building(next_pos):
-        player_pos = next_pos
-    else:
-        speed *= -0.2
-
-    camera.position = player_pos
-
-    update_traffic(delta)
-    update_police(delta)
-
-    if not mission_done and player_pos.distance_to(mission) < 90:
-        mission_done = true
-        money += 500
-
-    if wanted > 0 and police.is_empty():
-        spawn_police()
-
-    update_hud()
-    queue_redraw()
-
-func hits_building(pos):
-    for b in buildings:
-        if b.rect.grow(-10).has_point(pos):
-            return true
-    return false
-
-func update_traffic(delta):
-    for car in traffic:
-        var p = car.pos
-
-        if car.horizontal:
-            p.x += car.speed * delta
-            if p.x > 6000:
-                p.x = -6000
-        else:
-            p.y += car.speed * delta
-            if p.y > 6000:
-                p.y = -6000
-
-        car.pos = p
-
-func spawn_police():
-    for i in range(mini(wanted, 3)):
-        police.append({
-            "pos": player_pos + Vector2(
-                rng.randf_range(-600, 600),
-                rng.randf_range(-600, 600)
-            )
-        })
-
-func update_police(delta):
-    for cop in police:
-        var direction = (player_pos - cop.pos).normalized()
-        cop.pos += direction * 190.0 * delta
-
-        if cop.pos.distance_to(player_pos) < 55 and absf(speed) < 70:
-            money = maxi(0, money - 100)
-            wanted = 0
-            police.clear()
-            speed = 0
-            break
-
-func update_hud():
-    if hud == null:
-        return
-
-    var mission_text = "ВЫПОЛНЕНО" if mission_done else "НАЙДИ ЖЁЛТУЮ МЕТКУ"
-
-    hud.text = "CITY LIFE 6\n$%d   РОЗЫСК: %d/5\n%s\nСкорость: %d" % [
-        money, wanted, mission_text, int(absf(speed))
-    ]
-
-func _input(event):
-    if event is InputEventKey and event.pressed:
-        if event.keycode == KEY_E:
-            wanted = mini(5, wanted + 1)
-            police.clear()
-
-    if event is InputEventScreenTouch:
-        if event.pressed:
-            if event.position.x < get_viewport_rect().size.x * 0.48:
-                touch_id = event.index
-                steering = 0.0
-            else:
-                if event.position.y > get_viewport_rect().size.y * 0.55:
-                    throttle = 1.0
-                else:
-                    throttle = -1.0
-        else:
-            if event.index == touch_id:
-                touch_id = -1
-                steering = 0.0
-            else:
-                throttle = 0.0
-
-    if event is InputEventScreenDrag:
-        if event.index == touch_id:
-            steering = clampf(
-                (event.position.x - 130.0) / 100.0,
-                -1.0, 1.0
-            )
-
-func _draw():
-    draw_rect(
-        Rect2(-7000, -7000, 14000, 14000),
-        Color("#101629")
+    _make_box(
+        Vector3(0, -0.15, 0),
+        Vector3(900, 0.3, 900),
+        Color("#52634b"),
+        true
     )
 
-    for i in range(-12, 13):
-        var v = i * BLOCK
 
-        draw_rect(
-            Rect2(-6500, v - ROAD / 2, 13000, ROAD),
-            Color("#252d40")
+func _build_city() -> void:
+    var half := CITY_BLOCKS * BLOCK_SIZE * 0.5
+
+    for x in range(-CITY_BLOCKS, CITY_BLOCKS + 1):
+        var road_x := float(x) * BLOCK_SIZE
+
+        _make_box(
+            Vector3(road_x, 0.015, 0),
+            Vector3(ROAD_WIDTH, 0.08, half * 2.0 + BLOCK_SIZE),
+            Color("#252a32"),
+            false
         )
 
-        draw_rect(
-            Rect2(v - ROAD / 2, -6500, ROAD, 13000),
-            Color("#252d40")
-        )
+        for z in range(-CITY_BLOCKS, CITY_BLOCKS + 1):
+            var road_z := float(z) * BLOCK_SIZE
 
-        for k in range(-12, 12):
-            draw_line(
-                Vector2(k * BLOCK, v),
-                Vector2((k + 1) * BLOCK, v),
-                Color("#d7b84b", 0.5), 2
+            _make_box(
+                Vector3(0, 0.018, road_z),
+                Vector3(half * 2.0 + BLOCK_SIZE, 0.08, ROAD_WIDTH),
+                Color("#252a32"),
+                false
             )
 
-            draw_line(
-                Vector2(v, k * BLOCK),
-                Vector2(v, (k + 1) * BLOCK),
-                Color("#d7b84b", 0.5), 2
+            if x < CITY_BLOCKS and z < CITY_BLOCKS:
+                _make_building(
+                    Vector3(
+                        road_x + BLOCK_SIZE * 0.5,
+                        0,
+                        road_z + BLOCK_SIZE * 0.5
+                    ),
+                    x,
+                    z
+                )
+
+
+func _make_building(center: Vector3, gx: int, gz: int) -> void:
+    var rng := RandomNumberGenerator.new()
+    rng.seed = int((gx + 30) * 991 + (gz + 30) * 313)
+
+    var width := rng.randf_range(18.0, 25.0)
+    var depth := rng.randf_range(18.0, 25.0)
+    var height := rng.randf_range(9.0, 34.0)
+
+    var colors := [
+        Color("#777f89"),
+        Color("#a18d79"),
+        Color("#657b86"),
+        Color("#8b8794"),
+        Color("#b2a58d")
+    ]
+
+    _make_box(
+        center + Vector3(0, height * 0.5, 0),
+        Vector3(width, height, depth),
+        colors[rng.randi_range(0, colors.size() - 1)],
+        true
+    )
+
+    _make_box(
+        center + Vector3(0, height + 0.18, 0),
+        Vector3(width + 0.5, 0.35, depth + 0.5),
+        Color("#343b48"),
+        false
+    )
+
+    var window_mat := StandardMaterial3D.new()
+    window_mat.albedo_color = Color("#9ed9e8")
+    window_mat.metallic = 0.25
+    window_mat.roughness = 0.25
+
+    for floor_index in range(1, int(height / 4.0)):
+        for side in [-1.0, 1.0]:
+            var window_mesh := MeshInstance3D.new()
+            var box := BoxMesh.new()
+
+            box.size = Vector3(2.0, 1.45, 0.08)
+            window_mesh.mesh = box
+            window_mesh.material_override = window_mat
+
+            window_mesh.position = center + Vector3(
+                side * (width * 0.5 + 0.045),
+                floor_index * 3.5,
+                0
             )
 
-    for b in buildings:
-        draw_rect(b.rect, b.color)
-        draw_rect(b.rect, Color("#36d9ff", 0.7), false, 4)
+            add_child(window_mesh)
 
-    for car in traffic:
-        draw_car(car.pos, 0.0 if car.horizontal else PI / 2, car.color)
 
-    for cop in police:
-        draw_car(cop.pos, (player_pos - cop.pos).angle(), Color.WHITE)
+func _make_box(
+    pos: Vector3,
+    size: Vector3,
+    color: Color,
+    solid: bool
+) -> void:
+    var body: Node3D
 
-    if not mission_done:
-        draw_circle(mission, 55, Color("#ffe45c", 0.3))
-        draw_circle(mission, 18, Color("#ffe45c"))
+    if solid:
+        body = StaticBody3D.new()
+    else:
+        body = Node3D.new()
 
-    draw_car(player_pos, player_angle, Color("#ff3195"), true)
+    body.position = pos
 
-func draw_car(pos, angle, color, is_player = false):
-    var body = PackedVector2Array([
-        Vector2(30, -13),
-        Vector2(30, 13),
-        Vector2(-27, 13),
-        Vector2(-30, 0),
-        Vector2(-27, -13)
-    ])
+    var mesh_instance := MeshInstance3D.new()
+    var mesh := BoxMesh.new()
+    mesh.size = size
+    mesh_instance.mesh = mesh
 
-    var points = PackedVector2Array()
+    var mat := StandardMaterial3D.new()
+    mat.albedo_color = color
+    mat.roughness = 0.9
+    mesh_instance.material_override = mat
 
-    for point in body:
-        points.append(pos + point.rotated(angle))
+    body.add_child(mesh_instance)
 
-    draw_colored_polygon(points, color)
-    draw_polyline(points + PackedVector2Array([points[0]]), Color.WHITE, 2)
+    if solid:
+        var collision := CollisionShape3D.new()
+        var shape := BoxShape3D.new()
+        shape.size = size
+        collision.shape = shape
+        body.add_child(collision)
 
-    var cabin = PackedVector2Array([
-        Vector2(12, -9),
-        Vector2(12, 9),
-        Vector2(-10, 8),
-        Vector2(-10, -8)
-    ])
+    add_child(body)
 
-    var cabin_points = PackedVector2Array()
 
-    for point in cabin:
-        cabin_points.append(pos + point.rotated(angle))
+func _build_player() -> void:
+    player = CharacterBody3D.new()
+    player.name = "Player"
+    player.position = Vector3(0, 1.2, 0)
 
-    draw_colored_polygon(cabin_points, Color("#15253c"))
+    var collider := CollisionShape3D.new()
+    var capsule := CapsuleShape3D.new()
+    capsule.radius = 0.42
+    capsule.height = 1.8
+    collider.shape = capsule
+    player.add_child(collider)
 
-    if is_player:
-        draw_line(
-            pos,
-            pos + Vector2(45, 0).rotated(angle),
-            Color.WHITE, 3
+    var body_mesh := MeshInstance3D.new()
+    var body_capsule := CapsuleMesh.new()
+    body_capsule.radius = 0.4
+    body_capsule.height = 1.8
+    body_mesh.mesh = body_capsule
+
+    var body_mat := StandardMaterial3D.new()
+    body_mat.albedo_color = Color("#2879c7")
+    body_mesh.material_override = body_mat
+    player.add_child(body_mesh)
+
+    var head := MeshInstance3D.new()
+    var head_mesh := SphereMesh.new()
+    head_mesh.radius = 0.25
+    head_mesh.height = 0.5
+    head.mesh = head_mesh
+    head.position = Vector3(0, 1.05, 0)
+
+    var skin := StandardMaterial3D.new()
+    skin.albedo_color = Color("#d6a27c")
+    head.material_override = skin
+    player.add_child(head)
+
+    camera_pivot = Node3D.new()
+    camera_pivot.position = Vector3(0, 1.45, 0)
+    player.add_child(camera_pivot)
+
+    camera = Camera3D.new()
+    camera.position = Vector3(0, 1.0, 5.2)
+    camera.rotation_degrees.x = -10
+    camera.current = true
+    camera_pivot.add_child(camera)
+
+    add_child(player)
+
+
+func _build_ui() -> void:
+    var layer := CanvasLayer.new()
+    add_child(layer)
+
+    var screen_size := get_viewport().get_visible_rect().size
+
+    hud = Label.new()
+    hud.position = Vector2(22, 16)
+    hud.add_theme_font_size_override("font_size", 22)
+    hud.add_theme_color_override("font_color", Color.WHITE)
+    hud.text = "CITY LIFE 6  |  $350"
+    layer.add_child(hud)
+
+    status_label = Label.new()
+    status_label.position = Vector2(22, 48)
+    status_label.add_theme_font_size_override("font_size", 15)
+    status_label.add_theme_color_override("font_color", Color("#d8e5f2"))
+    status_label.text = "Добро пожаловать в город!"
+    layer.add_child(status_label)
+
+    joystick_base = Panel.new()
+    joystick_base.position = Vector2(35, screen_size.y - 190)
+    joystick_base.size = Vector2(150, 150)
+    joystick_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+    var base_style := StyleBoxFlat.new()
+    base_style.bg_color = Color(0.1, 0.15, 0.22, 0.48)
+    base_style.corner_radius_top_left = 75
+    base_style.corner_radius_top_right = 75
+    base_style.corner_radius_bottom_left = 75
+    base_style.corner_radius_bottom_right = 75
+    joystick_base.add_theme_stylebox_override("panel", base_style)
+    layer.add_child(joystick_base)
+
+    joystick_knob = Panel.new()
+    joystick_knob.position = Vector2(44, 44)
+    joystick_knob.size = Vector2(62, 62)
+    joystick_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+    var knob_style := StyleBoxFlat.new()
+    knob_style.bg_color = Color(0.55, 0.75, 0.95, 0.85)
+    knob_style.corner_radius_top_left = 31
+    knob_style.corner_radius_top_right = 31
+    knob_style.corner_radius_bottom_left = 31
+    knob_style.corner_radius_bottom_right = 31
+    joystick_knob.add_theme_stylebox_override("panel", knob_style)
+    joystick_base.add_child(joystick_knob)
+
+    var jump_button := Button.new()
+    jump_button.text = "ПРЫЖОК"
+    jump_button.custom_minimum_size = Vector2(116, 58)
+    jump_button.position = Vector2(screen_size.x - 145, screen_size.y - 155)
+    jump_button.pressed.connect(_jump)
+    layer.add_child(jump_button)
+
+    var action_button := Button.new()
+    action_button.text = "ДЕЙСТВИЕ"
+    action_button.custom_minimum_size = Vector2(116, 58)
+    action_button.position = Vector2(screen_size.x - 275, screen_size.y - 85)
+    action_button.pressed.connect(_interact)
+    layer.add_child(action_button)
+
+
+func _input(event: InputEvent) -> void:
+    if event is InputEventScreenTouch:
+        if event.pressed:
+            var base_rect := Rect2(
+                joystick_base.global_position,
+                joystick_base.size
+            )
+
+            if base_rect.has_point(event.position) and joystick_touch == -1:
+                joystick_touch = event.index
+                _update_joystick(event.position)
+
+            elif event.position.x >= get_viewport().get_visible_rect().size.x * 0.48 and look_touch == -1:
+                look_touch = event.index
+                last_look_pos = event.position
+
+        else:
+            if event.index == joystick_touch:
+                joystick_touch = -1
+                joystick_vector = Vector2.ZERO
+                joystick_knob.position = Vector2(44, 44)
+
+            if event.index == look_touch:
+                look_touch = -1
+
+    elif event is InputEventScreenDrag:
+        if event.index == joystick_touch:
+            _update_joystick(event.position)
+
+        elif event.index == look_touch:
+            var movement: Vector2 = event.position - last_look_pos
+
+            camera_pivot.rotation.y -= movement.x * LOOK_SENSITIVITY
+            camera_pivot.rotation.x = clampf(
+                camera_pivot.rotation.x - movement.y * LOOK_SENSITIVITY,
+                -0.75,
+                0.45
+            )
+
+            last_look_pos = event.position
+
+
+func _update_joystick(screen_position: Vector2) -> void:
+    var center := joystick_base.global_position + Vector2(75, 75)
+    var offset := screen_position - center
+    joystick_vector = (offset / 58.0).limit_length(1.0)
+    joystick_knob.position = Vector2(44, 44) + joystick_vector * 42.0
+
+
+func _physics_process(delta: float) -> void:
+    if player == null:
+        return
+
+    var input_vector := joystick_vector
+
+    if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+        input_vector.y -= 1.0
+    if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+        input_vector.y += 1.0
+    if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+        input_vector.x -= 1.0
+    if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+        input_vector.x += 1.0
+
+    input_vector = input_vector.limit_length(1.0)
+
+    var forward := -camera_pivot.global_basis.z
+    forward.y = 0
+    forward = forward.normalized()
+
+    var right := camera_pivot.global_basis.x
+    right.y = 0
+    right = right.normalized()
+
+    var direction := (
+        right * input_vector.x +
+        forward * -input_vector.y
+    ).normalized()
+
+    player.velocity.x = direction.x * PLAYER_SPEED
+    player.velocity.z = direction.z * PLAYER_SPEED
+
+    if not player.is_on_floor():
+        player.velocity.y -= 22.0 * delta
+    else:
+        player.velocity.y = -0.5
+
+    player.move_and_slide()
+
+    if direction.length() > 0.1:
+        var target_angle := atan2(direction.x, direction.z)
+        player.rotation.y = lerp_angle(
+            player.rotation.y,
+            target_angle,
+            delta * 9.0
         )
+
+
+func _jump() -> void:
+    if player and player.is_on_floor():
+        player.velocity.y = 8.0
+
+
+func _interact() -> void:
+    status_label.text = "Пока рядом нет объектов для взаимодействия"
+
+
+func _process(_delta: float) -> void:
+    if player:
+        hud.text = "CITY LIFE 6  |  $%d" % money
